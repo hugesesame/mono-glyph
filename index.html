@@ -1,0 +1,1274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- 通信をブラウザに禁止させる。画像が外に出ないことの裏付け -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Mono Glyph</title>
+<meta name="description" content="Turn photos into ASCII art with kanji, kana, Braille, or your own text. Runs entirely in your browser.">
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0a0b0e;
+  --panel: #101217;
+  --panel2: #151820;
+  --line: #1f222a;
+  --line2: #2a2e38;
+  --line3: #3a3f4b;
+  --text: #e8eaef;
+  --text2: #b3b8c3;
+  --muted: #7c8290;
+  --faint: #4b505c;
+  --green: #2ecc71;
+  --green-dim: rgba(46, 204, 113, .12);
+  --green-line: rgba(46, 204, 113, .40);
+  --error: #ff6b6b;
+  --sans: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic UI", Meiryo, "Segoe UI", sans-serif;
+  --mono: "SF Mono", SFMono-Regular, "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; height: 100vh; height: 100dvh;
+  display: grid; grid-template: 52px minmax(0, 1fr) / minmax(0, 1fr) 356px;
+  background: var(--bg); color: var(--text);
+  font: 14px/1.6 var(--sans);
+}
+h1, h2, p { margin: 0; }
+
+header {
+  grid-column: 1 / -1; display: flex; align-items: center; gap: 8px;
+  padding: 0 16px; border-bottom: 1px solid var(--line);
+}
+h1 { font: 700 14px var(--mono); letter-spacing: .06em; white-space: nowrap; }
+#lang { margin-left: 8px; }
+#open { margin-left: auto; }
+.narrow { display: none; }
+h1 small { font: 400 12px var(--sans); letter-spacing: 0; color: var(--muted); margin-left: 8px; }
+
+button {
+  height: 28px; padding: 0 11px; border: 1px solid var(--line2); border-radius: 7px;
+  background: var(--panel2); color: var(--text2); font: 12px var(--sans);
+  white-space: nowrap; cursor: pointer; transition: color .15s, border-color .15s;
+}
+button:active { background: var(--panel); }
+button:disabled { opacity: .4; cursor: default; }
+button.main { color: var(--text); border-color: var(--line3); }
+:focus-visible { outline: 2px solid var(--green-line); outline-offset: 2px; }
+
+/* 作品面 */
+main { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
+#stage { flex: 1; min-height: 0; overflow: auto; display: flex; padding: 16px; }
+#stage canvas { display: block; margin: auto; flex: none; }
+#foot {
+  display: flex; align-items: center; gap: 14px; min-height: 48px; padding: 8px 16px;
+  border-top: 1px solid var(--line); font-size: 12px; color: var(--muted);
+}
+#msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#msg.error { color: var(--error); }
+#dims { font: 12px var(--mono); white-space: nowrap; }
+#full { width: 28px; padding: 0; flex: none; }
+#full svg { display: block; margin: auto; }
+
+/* 全画面：作品だけを映す。操作はマウスを動かした時だけ出す */
+#exitFull { display: none; position: absolute; top: 16px; right: 16px; }
+main.full { position: fixed; inset: 0; z-index: 50; border: 0; cursor: none; }
+main.full #stage { flex: 1; height: auto; padding: 0; outline: 0; }
+main.full #foot { display: none; }
+main.full #exitFull { display: block; opacity: 0; pointer-events: none; }
+main.full.awake { cursor: auto; }
+main.full.awake #exitFull, main.full #exitFull:focus-visible { opacity: 1; pointer-events: auto; }
+html:has(main.full) { overflow: hidden; }
+
+main.drop::after {
+  content: attr(data-drop); position: absolute; inset: 8px; z-index: 20;
+  display: grid; place-items: center; font-size: 16px; color: var(--text);
+  background: rgba(10, 11, 14, .85); border: 2px dashed var(--green-line); border-radius: 10px;
+}
+
+/* 調整欄 */
+aside { border-left: 1px solid var(--line); overflow-y: auto; padding: 0 16px 16px; }
+section { padding: 14px 0; border-bottom: 1px solid var(--line); }
+section:last-child { border-bottom: 0; }
+.head { display: flex; align-items: center; justify-content: space-between; min-height: 28px; margin-bottom: 6px; }
+h2 { font-size: 13px; font-weight: 600; }
+.row { display: grid; grid-template-columns: 76px minmax(0, 1fr) 28px; gap: 8px; align-items: center; min-height: 38px; }
+.row > .name { font-size: 12.5px; color: var(--muted); }
+.row.changed > .name { color: var(--text); }
+.row .reset { padding: 0; width: 28px; background: none; border-color: transparent; visibility: hidden; }
+.row.changed .reset { visibility: visible; }
+.reset svg { display: block; margin: auto; }
+
+select, #custom {
+  grid-column: 2 / -1; width: 100%; height: 28px; padding: 0 8px; border: 1px solid var(--line2); border-radius: 7px;
+  background: var(--panel2); color: var(--text); font: 12.5px var(--sans); cursor: pointer;
+}
+.seg { display: flex; border: 1px solid var(--line2); border-radius: 7px; overflow: hidden; }
+.row .seg { grid-column: 2 / -1; }
+/* 自由な色を選んだ時だけ、右端に色見本を出す。行の高さは変えない */
+.row .seg:has(+ input[type="color"]:not([hidden])) { grid-column: 2; }
+input[type="color"] {
+  width: 28px; height: 28px; padding: 3px; border: 1px solid var(--line2); border-radius: 7px;
+  background: var(--panel2); cursor: pointer; -webkit-appearance: none; appearance: none;
+}
+input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 4px; }
+.seg label { position: relative; flex: 1; cursor: pointer; }
+.seg label + label { border-left: 1px solid var(--line2); }
+.seg input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.seg span { display: block; padding: 0 8px; font-size: 12px; line-height: 26px; text-align: center; color: var(--muted); white-space: nowrap; }
+.seg input:checked + span { background: var(--green-dim); color: var(--green); }
+.seg input:focus-visible + span { outline: 2px solid var(--green-line); outline-offset: -2px; }
+
+/* フェーダー：塗り＝値、右端の緑＝現在位置、灰色の線＝初期値 */
+.fader {
+  position: relative; height: 24px; border-radius: 3px; overflow: hidden;
+  background: var(--panel2); box-shadow: inset 0 0 0 1px var(--line2);
+  cursor: ew-resize; touch-action: pan-y; user-select: none; -webkit-user-select: none;
+}
+.fader:focus-visible, .fader:focus-within { outline: 2px solid var(--green-line); outline-offset: 2px; }
+.fader i { position: absolute; top: 0; bottom: 0; left: 0; pointer-events: none; }
+.fader .level { background: var(--green-dim); border-right: 2px solid var(--green); min-width: 2px; }
+.fader .init { width: 1px; background: var(--faint); }
+.fader input {
+  position: absolute; right: 0; top: 0; height: 100%; width: 48px; padding: 0 8px 0 0;
+  border: 0; outline: 0; background: none; color: var(--text); font: 12px var(--mono);
+  text-align: right; cursor: ew-resize;
+}
+.fader input:focus { cursor: text; background: var(--panel2); }
+
+/* 元の明暗。下の黒点・白点フェーダーと横軸をそろえる */
+.row.levels { min-height: 56px; }
+#input { display: block; width: 100%; height: 48px; background: var(--panel); border-radius: 3px; }
+#input .hist { fill: var(--muted); }
+#input .cut { fill: var(--bg); opacity: .72; }
+
+/* トーンカーブ */
+#curve { display: block; width: 100%; aspect-ratio: 3 / 2; background: var(--panel); border-radius: 4px; touch-action: none; overflow: visible; cursor: crosshair; }
+#curve .grid { stroke: var(--line2); stroke-width: 1; }
+#curve .base { stroke: var(--faint); stroke-width: 1; }
+#curve .hist { fill: var(--line2); }
+#curve .path { fill: none; stroke: var(--text2); stroke-width: 1.5; }
+#curve .pt { cursor: move; outline: 0; }
+#curve .pt .hit { fill: transparent; }
+#curve .pt .dot { fill: var(--panel); stroke: var(--text); stroke-width: 1.5; }
+#curve .pt:hover .dot, #curve .pt.drag .dot { fill: var(--text); }
+#curve .pt:focus-visible .dot { stroke: var(--green); stroke-width: 3; }
+.zones { display: flex; justify-content: space-between; margin-top: 6px; font-size: 11px; color: var(--muted); }
+
+#ramp { font-size: 17px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; word-break: break-all; }
+#ramp.ascii { font-family: Menlo, Consolas, "Liberation Mono", monospace; letter-spacing: .3em; }
+.note { font-size: 12px; color: var(--muted); }
+
+@media (hover: hover) {
+  button:not(:disabled):hover { color: var(--text); border-color: var(--line3); }
+  .row .reset:hover { border-color: transparent; }
+  .seg label:hover span { color: var(--text2); }
+  .seg input:checked + span, .seg label:hover input:checked + span { color: var(--green); }
+}
+@media (pointer: coarse) {
+  button, .row .reset { height: 36px; }
+  input[type="color"] { width: 36px; height: 36px; }
+  #full { width: 36px; }
+  select, #custom { height: 36px; font-size: 16px; }
+  .row .reset { width: 36px; }
+  .row { grid-template-columns: 76px minmax(0, 1fr) 36px; min-height: 46px; }
+  .fader { height: 34px; }
+  .fader input { font-size: 16px; width: 56px; }
+  .seg span { line-height: 34px; }
+}
+@media (max-width: 800px) {
+  body { height: auto; min-height: 100dvh; grid-template: 52px auto auto / minmax(0, 1fr); }
+  main { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom: 1px solid var(--line); }
+  #stage { height: 34vh; flex: none; padding: 8px; }
+  #foot { flex-wrap: wrap; gap: 4px 12px; }
+  #msg { flex-basis: 100%; }
+  #dims { margin-right: auto; }
+  aside { border-left: 0; overflow: visible; }
+  h1 small, .wide { display: none; }
+  .narrow { display: inline; }
+  #lang { font-size: 11px; margin-left: 0; }
+  header { gap: 6px; padding: 0 10px; }
+  header button { padding: 0 8px; }
+}
+@media (max-width: 480px) {
+  #appFull { display: none; }   /* 幅の狭いスマホでは、書き出しのボタンを優先する */
+}
+@media (max-width: 370px) {
+  h1 { font-size: 12px; letter-spacing: 0; }
+  header { gap: 4px; padding: 0 8px; }
+  header button { padding: 0 5px; }
+}
+@media (prefers-reduced-motion: reduce) { button { transition: none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1><span data-t="title"></span><small data-t="kind"></small></h1>
+  <button id="lang" type="button"></button>
+  <button id="appFull" type="button" hidden></button>
+  <button id="open" class="main" type="button" data-h="open"></button>
+  <button id="copy" type="button" data-h="copy" data-a="copyLabel"></button>
+  <button id="txt" type="button" data-h="txt" data-a="txtLabel"></button>
+  <button id="png" type="button" data-h="png" data-a="pngLabel"></button>
+  <input id="file" type="file" accept="image/*" hidden>
+</header>
+
+<main id="main">
+  <div id="stage" tabindex="0" role="region" data-a="stage"><canvas id="art" role="img" data-a="art"></canvas></div>
+  <button id="exitFull" type="button" data-t="exitFull"></button>
+  <div id="foot">
+    <p id="msg" role="status"></p>
+    <span id="dims"></span>
+    <div class="seg" role="radiogroup" data-a="view">
+      <label><input type="radio" name="view" value="fit" checked><span data-t="fit"></span></label>
+      <label><input type="radio" name="view" value="zoom"><span data-t="zoom"></span></label>
+      <label><input type="radio" name="view" value="source"><span data-t="source"></span></label>
+    </div>
+    <button id="full" type="button" data-a="full"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M1.5 5V1.5H5M9 1.5h3.5V5M12.5 9v3.5H9M5 12.5H1.5V9"/></svg></button>
+  </div>
+</main>
+
+<aside data-a="panel">
+  <section>
+    <div class="row"><label class="name" for="set" data-t="set"></label>
+      <select id="set"></select></div>
+    <div class="row" id="customRow" hidden><label class="name" for="custom" data-t="yourText"></label>
+      <input id="custom" type="text" spellcheck="false" autocomplete="off"></div>
+    <div class="row"><span class="name" data-t="paper"></span>
+      <div class="seg" role="radiogroup" data-a="paper">
+        <label><input type="radio" name="paper" value="dark" checked><span data-t="dark"></span></label>
+        <label><input type="radio" name="paper" value="light"><span data-t="light"></span></label>
+        <label><input type="radio" name="paper" value="custom"><span data-t="own"></span></label>
+      </div><input id="paperColor" type="color" data-a="paperColor" hidden></div>
+    <div class="row"><span class="name" data-t="ink"></span>
+      <div class="seg" role="radiogroup" data-a="ink">
+        <label><input type="radio" name="ink" value="auto" checked><span data-t="inkAuto"></span></label>
+        <label><input type="radio" name="ink" value="photo"><span data-t="inkPhoto"></span></label>
+        <label><input type="radio" name="ink" value="custom"><span data-t="own"></span></label>
+      </div><input id="inkColor" type="color" data-a="inkColor" hidden></div>
+    <div class="row" id="weightRow"><span class="name" data-t="weight"></span>
+      <div class="seg" role="radiogroup" data-a="weight">
+        <label><input type="radio" name="weight" value="400" checked><span data-t="regular"></span></label>
+        <label><input type="radio" name="weight" value="700"><span data-t="bold"></span></label>
+      </div></div>
+    <div data-fader="cols"></div>
+    <div class="row"><label class="name" for="frame" data-t="frame"></label><select id="frame"></select></div>
+    <div class="row" id="fitRow" hidden><span class="name" data-t="fitting"></span>
+      <div class="seg" role="radiogroup" data-a="fitting">
+        <label><input type="radio" name="fitting" value="crop" checked><span data-t="crop"></span></label>
+        <label><input type="radio" name="fitting" value="pad"><span data-t="pad"></span></label>
+      </div></div>
+    <div data-fader="pos"></div>
+  </section>
+
+  <section>
+    <div class="head"><h2 data-t="points"></h2><button id="auto" type="button" data-t="auto"></button></div>
+    <div class="row levels"><span class="name" data-t="input"></span>
+      <svg id="input" viewBox="0 0 256 48" preserveAspectRatio="none" aria-hidden="true"><path class="hist"/><rect class="cut" y="0" height="48"/><rect class="cut" y="0" height="48"/></svg></div>
+    <div data-fader="black"></div>
+    <div data-fader="white"></div>
+    <p class="note" id="clip"></p>
+  </section>
+
+  <section>
+    <div class="head"><h2 data-t="curve"></h2><button id="curveReset" type="button" data-t="curveReset"></button></div>
+    <svg id="curve" viewBox="0 0 324 216" role="group" data-a="curve" tabindex="0"></svg>
+    <div class="zones" aria-hidden="true"><span data-t="zBlack"></span><span data-t="zShadow"></span><span data-t="zMid"></span><span data-t="zLight"></span><span data-t="zWhite"></span></div>
+    <p class="note" id="curveHelp" style="margin-top:4px"></p>
+    <div style="margin-top:8px">
+      <div data-fader="bright"></div>
+      <div data-fader="contrast"></div>
+      <div data-fader="levels"></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="head"><h2 data-t="ramp"></h2><span class="note" id="rampInfo"></span></div>
+    <p id="ramp"></p>
+    <p class="note" id="rampNote" style="margin-top:6px"></p>
+  </section>
+</aside>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+/* ───────── 日本語と英語 ───────── */
+const I18N = {
+  ja: {
+    title: 'Mono Glyph', kind: 'ASCIIアート', switchTo: '<span class="wide">English</span><span class="narrow">EN</span>', switchLabel: 'Switch to English',
+    open: '<span class="wide">画像を</span>開く…', copy: '<span class="wide">テキストを</span>コピー',
+    txt: 'TXT<span class="wide">を保存</span>', png: 'PNG<span class="wide">を保存</span>',
+    txtLabel: 'テキストファイルを保存', pngLabel: 'PNGを保存', copyLabel: 'テキストをコピー',
+    stage: '変換結果', art: '変換したASCIIアート', panel: '調整', drop: 'ここに放すと変換します',
+    view: '表示', fit: '全体', zoom: '拡大', source: '元画像', full: '作品だけを全画面（F）', exitFull: '全画面を終わる',
+    appFull: '全画面', appFullExit: '全画面を終わる', appFullFailed: '全画面にできませんでした。ブラウザのメニューから全画面にしてください。',
+    set: '文字', yourText: '使う文字', paper: '地の色', dark: '黒', light: '白', own: '自由', paperColor: '地の色を選ぶ',
+    ink: '字の色', inkAuto: '自動', inkPhoto: '写真の色', inkColor: '字の色を選ぶ',
+    weight: '字の太さ', regular: '標準', bold: '太字', frame: '比率', fitting: '収め方', crop: '切り抜く', pad: '余白を足す',
+    cols: '横の文字数', pos: '切り抜き位置', black: '黒点', white: '白点', bright: '明るさ', contrast: 'コントラスト', levels: '階調数',
+    points: '黒点と白点', auto: '自動調整', input: '元の明暗', curve: 'トーンカーブ', curveReset: 'カーブを戻す',
+    zBlack: '黒', zShadow: '暗部', zMid: '中間', zLight: '明部', zWhite: '白',
+    curveHelp: 'クリックで追加、ドラッグで移動、ダブルクリックで削除。',
+    curveHelpTouch: 'タップで追加、ドラッグで移動、ダブルタップで削除。',
+    ramp: '使っている文字', rampNote: 'この端末のフォントで黒さを測り、薄い順に並べています。',
+    brailleNote: '点の密度で濃淡を出します。1字に縦4×横2の点が入ります。',
+    blockNote: '上下半分ずつの四角の密度で濃淡を出します。',
+    sets: { kanji: '漢字', hiragana: 'ひらがな', katakana: 'カタカナ', ascii: '標準ASCII', braille: '点字', block: 'ハーフブロック', custom: '自分の文字' },
+    frames: { original: '写真のまま', x: 'X　1600×900', instagram: 'Instagram　1080×1350', square: '正方形　1080×1080', story: 'ストーリー　1080×1920' },
+    reset: '初めの値に戻す', resetOf: n => `${n}を初めの値に戻す`, valueOf: n => `${n}の数値`,
+    point: n => `カーブの点${n}`, pointValue: (x, y) => `入力${x}%、出力${y}%`,
+    dims: (c, r) => `${c}×${r}字`, steps: n => `空白を含む${n}段階`, clip: (a, b) => `黒つぶれ ${a}　白とび ${b}`,
+    sample: '階調の見本を表示中。写真をドロップするか、貼り付けてください。画像は外部に送信されません。',
+    sampleTouch: '階調の見本を表示中。「開く」から写真を選んでください。画像は外部に送信されません。',
+    pasted: '貼り付けた画像', badImage: 'この画像は開けませんでした。JPEG か PNG に変換して、もう一度お試しください。',
+    copied: (c, r) => `${c}×${r}字をコピーしました。等幅フォントの場所に貼り付けてください。`,
+    copyFailed: 'コピーできませんでした。ブラウザのクリップボードの許可を確認してください。',
+    savedTxt: (c, r) => `${c}×${r}字のテキストを書き出しました。`, savedPng: (w, h) => `${w}×${h}px の PNG を書き出しました。`,
+    pngFailed: 'PNGを作れませんでした。横の文字数を減らして、もう一度お試しください。',
+  },
+  en: {
+    title: 'Mono Glyph', kind: 'ASCII Art', switchTo: 'JPN', switchLabel: '日本語に切り替える',
+    open: 'Open<span class="wide"> Image</span>…', copy: 'Copy<span class="wide"> Text</span>',
+    txt: '<span class="wide">Save </span>TXT', png: '<span class="wide">Save </span>PNG',
+    txtLabel: 'Save text file', pngLabel: 'Save PNG', copyLabel: 'Copy text',
+    stage: 'Result', art: 'Converted ASCII art', panel: 'Adjustments', drop: 'Drop to convert',
+    view: 'View', fit: 'Fit', zoom: 'Zoom', source: 'Original', full: 'Artwork Only (F)', exitFull: 'Exit Full Screen',
+    appFull: 'Full Screen', appFullExit: 'Exit Full Screen', appFullFailed: 'Couldn’t enter full screen. Use your browser’s menu instead.',
+    set: 'Characters', yourText: 'Your Text', paper: 'Background', dark: 'Black', light: 'White', own: 'Custom', paperColor: 'Choose background color',
+    ink: 'Text Color', inkAuto: 'Auto', inkPhoto: 'Photo', inkColor: 'Choose text color',
+    weight: 'Weight', regular: 'Regular', bold: 'Bold', frame: 'Format', fitting: 'Fitting', crop: 'Crop', pad: 'Add Margins',
+    cols: 'Columns', pos: 'Position', black: 'Black Point', white: 'White Point', bright: 'Brightness', contrast: 'Contrast', levels: 'Tone Steps',
+    points: 'Black & White Points', auto: 'Auto', input: 'Photo Tones', curve: 'Tone Curve', curveReset: 'Reset Curve',
+    zBlack: 'Black', zShadow: 'Shadows', zMid: 'Midtones', zLight: 'Highlights', zWhite: 'White',
+    curveHelp: 'Click to add a point, drag to move it, double-click to remove it.',
+    curveHelpTouch: 'Tap to add a point, drag to move it, double-tap to remove it.',
+    ramp: 'Characters in Use', rampNote: 'Measured in this device’s font and sorted from lightest to heaviest.',
+    brailleNote: 'Tone comes from dot density. Each character holds 2 × 4 dots.',
+    blockNote: 'Tone comes from the density of half-height blocks.',
+    sets: { kanji: 'Kanji', hiragana: 'Hiragana', katakana: 'Katakana', ascii: 'Standard ASCII', braille: 'Braille', block: 'Half Blocks', custom: 'Your Text' },
+    frames: { original: 'Same as Photo', x: 'X  1600×900', instagram: 'Instagram  1080×1350', square: 'Square  1080×1080', story: 'Story  1080×1920' },
+    reset: 'Reset to default', resetOf: n => `Reset ${n} to default`, valueOf: n => `${n} value`,
+    point: n => `Curve point ${n}`, pointValue: (x, y) => `Input ${x}%, output ${y}%`,
+    dims: (c, r) => `${c}×${r} chars`, steps: n => `${n} steps with blank`, clip: (a, b) => `Clipped: black ${a}, white ${b}`,
+    sample: 'Showing a tone sample. Drop or paste a photo. Images never leave this device.',
+    sampleTouch: 'Showing a tone sample. Tap Open to choose a photo. Images never leave this device.',
+    pasted: 'Pasted image', badImage: 'This image couldn’t be opened. Convert it to JPEG or PNG and try again.',
+    copied: (c, r) => `Copied ${c}×${r} characters. Paste them where a monospaced font is used.`,
+    copyFailed: 'Couldn’t copy. Check the clipboard permission in your browser.',
+    savedTxt: (c, r) => `Saved ${c}×${r} characters as text.`, savedPng: (w, h) => `Saved a ${w}×${h}px PNG.`,
+    pngFailed: 'Couldn’t create the PNG. Lower the number of columns and try again.',
+  },
+};
+let lang = 'en';
+try { const saved = localStorage.getItem('mono-glyph-lang'); if (I18N[saved]) lang = saved; } catch { /* 保存できない環境では毎回英語で始まる */ }
+const t = (key, ...args) => { const v = I18N[lang][key]; return typeof v === 'function' ? v(...args) : v; };
+const touch = matchMedia('(pointer: coarse)').matches;
+
+/* ───────── 文字セット ─────────
+   candidates から濃度の間隔がそろうように自動で選ぶ。並び順に意味はない。
+   lineH は 1行の高さ（em）。セルの横幅は字送りを測って決める。 */
+const SETS = {
+  ascii: {
+    font: 'Menlo, Consolas, "Liberation Mono", monospace', lineH: 1.15,
+    candidates: Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)).join(''),
+  },
+  kanji: {
+    font: '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Noto Sans CJK JP", "Yu Gothic", Meiryo, sans-serif',
+    lineH: 1, wide: true,
+    candidates: '\u3000、。・丶丿一二三十八人入力七九了乙丁刀又口工土上下千川小山夕才寸大女子己中日月木水火王犬円止永田白目石立生本玉古由央出母糸多回年百耳血行有光車雨青金国門空長林東' +
+      '夜明星草風海音書馬鳥黒雪森道陽遠路電夢置暗静影舞震機館樹築雷鋼藍曇闇闘霧職繭顔題額臓魔麗響籠議護鐘露鶴鑑驚襲鷲鷹鱗麟鬱爨龜鹽籤蠶灣畫圖量曹員買貫質賣臺壽龍墨黙熏憂罵羅暴墓豊農重番昌晶品',
+  },
+  // dots は1字あたりの点の数 [横, 縦]。字の黒さではなく点の密度で濃淡を出す
+  braille: { dots: [2, 4], round: true },
+  block: { dots: [1, 2] },
+};
+const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => String.fromCharCode(a + i)).join('');
+const FULL = { font: SETS.kanji.font, lineH: 1, wide: true };
+SETS.hiragana = { ...FULL, candidates: '\u3000、。・ー' + range(0x3041, 0x3093) };
+SETS.katakana = { ...FULL, candidates: '\u3000、。・ー' + range(0x30a1, 0x30f3) };
+
+/* 自分の文字列。全角が混じれば全部を全角にそろえ、字の幅を一定にする */
+const DEFAULT_CUSTOM = '光と影のあいだ';
+function setCustom(text) {
+  let chars = [...new Set((text.trim() || DEFAULT_CUSTOM).normalize('NFKC'))].filter(c => !/[\s\p{C}\p{M}]/u.test(c));
+  if (!chars.length) chars = [...new Set(DEFAULT_CUSTOM)];
+  const wide = chars.some(c => c > '~');
+  if (wide) chars = chars.map(c => c <= '~' ? String.fromCharCode(c.charCodeAt(0) + 0xfee0) : c);
+  SETS.custom = { ...(wide ? FULL : { font: SETS.ascii.font, lineH: SETS.ascii.lineH }),
+    candidates: (wide ? '\u3000' : ' ') + chars.join(''), keepAll: true };
+  delete cellCache.custom; delete densityCache.custom400; delete densityCache.custom700;
+}
+const DEFAULT_COLS = { kanji: 96, hiragana: 96, katakana: 96, ascii: 160, braille: 120, block: 160, custom: 96 };
+
+/* PNG の仕上がり寸法 */
+const FRAMES = {
+  original: {},
+  x: { w: 1600, h: 900 },
+  instagram: { w: 1080, h: 1350 },
+  square: { w: 1080, h: 1080 },
+  story: { w: 1080, h: 1920 },
+};
+
+const state = {
+  frame: 'original', fitting: 'crop', pos: 50,
+  set: 'kanji', paper: 'dark', paperColor: '#14213d', ink: 'auto', inkColor: '#ffc46b', weight: '400', view: 'fit',
+  custom: DEFAULT_CUSTOM, cols: { ...DEFAULT_COLS }, black: 0, white: 255, bright: 0, contrast: 0, levels: 24,
+  curve: [],          // 打った点 { x, y }。x の小さい順
+};
+let source = null;      // 読み込んだ画像（縮小済み canvas）
+let sourceName = '';
+let isSample = true;
+let inputHist = null;    // 写真そのものの明暗（256段階の画素数）
+let result = null;      // { text, grid, cols, rows }
+
+/* ───────── 色 ───────── */
+const paperColor = () => ({ dark: '#000000', light: '#ffffff' })[state.paper] || state.paperColor;
+const luma = hex => {
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+  return (.2126 * r + .7152 * g + .0722 * b) / 255;
+};
+/* 字が地より明るいか。明るければ写真の明るい所ほど濃い字を、暗ければ逆に置く */
+const inkIsLight = () => state.ink === 'custom' ? luma(state.inkColor) >= luma(paperColor()) : luma(paperColor()) < .5;
+const inkColor = () => state.ink === 'custom' ? state.inkColor : inkIsLight() ? '#ffffff' : '#000000';
+
+/* 1字ごとの写真の色（1画素＝1字の canvas）。明るさは字の濃さで出すので、色みだけを取り出す */
+function colorMap(cols, rows, r) {
+  const k = 4, light = inkIsLight(), big = document.createElement('canvas'), cv = document.createElement('canvas');
+  big.width = cols * k; big.height = rows * k;
+  const bc = big.getContext('2d', { willReadFrequently: true });
+  bc.fillStyle = paperColor();
+  bc.fillRect(0, 0, big.width, big.height);
+  bc.imageSmoothingQuality = 'high';
+  bc.drawImage(source, r.x, r.y, r.w, r.h, 0, 0, big.width, big.height);
+  const s = bc.getImageData(0, 0, big.width, big.height).data, sum = new Float32Array(cols * rows * 3);
+  for (let y = 0, i = 0; y < big.height; y++) for (let x = 0; x < big.width; x++, i += 4) {
+    const o = (Math.floor(y / k) * cols + Math.floor(x / k)) * 3;
+    sum[o] += s[i]; sum[o + 1] += s[i + 1]; sum[o + 2] += s[i + 2];
+  }
+  cv.width = cols; cv.height = rows;
+  const ctx = cv.getContext('2d'), img = ctx.createImageData(cols, rows);
+  for (let i = 0; i < cols * rows; i++) {
+    const c = [0, 1, 2].map(j => sum[i * 3 + j] / (k * k)), hi = Math.max(...c), lo = Math.min(...c);
+    // 明るい字：いちばん強い成分を最大まで上げる。ほぼ黒の所は色ノイズが目立つので白へ寄せる
+    // 暗い字：灰色の分を抜く。無彩色なら黒になる
+    const keep = Math.min(1, hi / 32);
+    for (let j = 0; j < 3; j++)
+      img.data[i * 4 + j] = light ? (hi ? c[j] / hi * 255 : 255) * keep + 255 * (1 - keep) : c[j] - lo;
+    img.data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return cv;
+}
+/* 透明な面に描いた字へ色を付け、下に地の色を敷く */
+function colorize(ctx) {
+  const { width: w, height: h } = ctx.canvas;
+  if (result.colors) {
+    ctx.globalCompositeOperation = 'source-in';
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(result.colors, 0, 0, w, h);
+  }
+  ctx.globalCompositeOperation = 'destination-over';
+  ctx.fillStyle = paperColor();
+  ctx.fillRect(0, 0, w, h);
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+/* ───────── 濃度の測定 ───────── */
+const cellCache = {};
+function cellShape(set) {
+  // 高さ1に対する横幅。fontScale は高さ1に対する文字サイズ
+  if (cellCache[set]) return cellCache[set];
+  const s = SETS[set], c = document.createElement('canvas').getContext('2d');
+  if (s.dots) return cellCache[set] = { aspect: s.dots[0] / s.dots[1] };   // 点の間隔を縦横でそろえる
+  c.font = `100px ${s.font}`;
+  const adv = c.measureText(s.wide ? '国' : 'M').width / 100;
+  return cellCache[set] = { aspect: adv / s.lineH, fontScale: 1 / s.lineH };
+}
+
+function drawGlyph(ctx, ch, x, y, w, h, set, weight) {
+  ctx.font = `${weight} ${h * cellShape(set).fontScale}px ${SETS[set].font}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  // 和文は仮想ボディの下端が約0.12em、欧文は下がりを約0.24emとみて置く
+  ctx.fillText(ch, x + w / 2, y + h * (SETS[set].wide ? .88 : .78));
+}
+
+const densityCache = {};
+function densities(set, weight) {
+  const key = set + weight;
+  if (densityCache[key]) return densityCache[key];
+  const h = 48, w = Math.round(h * cellShape(set).aspect);
+  const cv = document.createElement('canvas');
+  cv.width = w; cv.height = h;
+  const ctx = cv.getContext('2d', { willReadFrequently: true });
+  const list = [...new Set(SETS[set].candidates)].map(ch => {
+    ctx.clearRect(0, 0, w, h);
+    drawGlyph(ctx, ch, 0, 0, w, h, set, weight);
+    const d = ctx.getImageData(0, 0, w, h).data;
+    let sum = 0;
+    for (let i = 3; i < d.length; i += 4) sum += d[i];
+    return { ch, d: sum / (w * h * 255) };
+  });
+  return densityCache[key] = list.sort((a, b) => a.d - b.d);
+}
+
+/* 濃度が等間隔になるように levels 個まで選ぶ */
+function buildRamp(set, weight, levels) {
+  const all = densities(set, weight), max = all[all.length - 1].d, ramp = [];
+  if (SETS[set].keepAll && all.length <= levels) return all;   // 自分の文字は、入る限り全部使う
+  for (let i = 0; i < levels; i++) {
+    const target = max * i / (levels - 1);
+    let best = all[0];
+    for (const g of all) if (Math.abs(g.d - target) < Math.abs(best.d - target)) best = g;
+    if (!ramp.includes(best)) ramp.push(best);
+  }
+  return ramp;
+}
+
+/* ───────── 階調 ───────── */
+/* 点を必ず通り、行き過ぎない3次補間（Fritsch–Carlson）。
+   両端に点がなければ、左下と右上の角を通す */
+function curveAt(points) {
+  const p = [...points];
+  if (!p.length || p[0].x > 0) p.unshift({ x: 0, y: 0 });
+  if (p[p.length - 1].x < 1) p.push({ x: 1, y: 1 });
+  const n = p.length, h = [], s = [], m = [];
+  for (let i = 0; i < n - 1; i++) { h.push(p[i + 1].x - p[i].x); s.push((p[i + 1].y - p[i].y) / h[i]); }
+  for (let i = 0; i < n; i++) {
+    if (i === 0) m.push(s[0]);
+    else if (i === n - 1) m.push(s[n - 2]);
+    else if (s[i - 1] * s[i] <= 0) m.push(0);
+    else {
+      const a = 2 * h[i] + h[i - 1], b = h[i] + 2 * h[i - 1];
+      m.push((a + b) / (a / s[i - 1] + b / s[i]));
+    }
+  }
+  return x => {
+    let i = 0;
+    while (i < n - 2 && x > p[i + 1].x) i++;
+    const t = (x - p[i].x) / h[i], t2 = t * t, t3 = t2 * t;
+    return clamp((2 * t3 - 3 * t2 + 1) * p[i].y + (t3 - 2 * t2 + t) * h[i] * m[i]
+      + (3 * t2 - 2 * t3) * p[i + 1].y + (t3 - t2) * h[i] * m[i + 1], 0, 1);
+  };
+}
+/* 黒点・白点 → コントラスト・明るさ。この後にカーブがかかる */
+const preTone = v => clamp((clamp((v * 255 - state.black) / (state.white - state.black), 0, 1) - .5) * 2 ** (state.contrast / 50) + .5 + state.bright / 200, 0, 1);
+
+const MIN_GAP = 8;      // 黒点と白点の最小の間隔
+const CLIP = .005;      // 自動調整で両端から切り捨てる割合
+
+/* 写真の明暗を数える。細かいノイズに引きずられないよう縮めてから。透明な部分は除く */
+function measureInput() {
+  const k = Math.min(1, 400 / Math.max(source.width, source.height)), cv = document.createElement('canvas');
+  cv.width = Math.max(1, Math.round(source.width * k)); cv.height = Math.max(1, Math.round(source.height * k));
+  const ctx = cv.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(source, 0, 0, cv.width, cv.height);
+  const d = ctx.getImageData(0, 0, cv.width, cv.height).data, hist = new Uint32Array(256);
+  for (let i = 0; i < d.length; i += 4)
+    if (d[i + 3] > 127) hist[Math.round(.2126 * d[i] + .7152 * d[i + 1] + .0722 * d[i + 2])]++;
+  inputHist = hist;
+}
+/* 両端の CLIP 分を除いた範囲。明暗の差がほとんどない画像では null */
+function autoPoints() {
+  const limit = inputHist.reduce((a, b) => a + b, 0) * CLIP;
+  let black = 0, white = 255;
+  for (let n = inputHist[0]; n <= limit && black < 255; n += inputHist[++black]);
+  for (let n = inputHist[255]; n <= limit && white > 0; n += inputHist[--white]);
+  return white - black >= MIN_GAP ? { black, white } : null;
+}
+function drawInput() {
+  const top = Math.sqrt(Math.max(1, ...inputHist)), total = inputHist.reduce((a, b) => a + b, 0) || 1;
+  $('input').querySelector('.hist').setAttribute('d', [...inputHist].map((n, i) =>
+    n ? `M${i} 48V${(48 - Math.sqrt(n) / top * 44).toFixed(1)}h1V48z` : '').join(''));
+  const [a, b] = $('input').querySelectorAll('.cut'), bx = state.black / 255 * 256, wx = state.white / 255 * 256;
+  a.setAttribute('x', 0); a.setAttribute('width', bx);
+  b.setAttribute('x', wx); b.setAttribute('width', 256 - wx);
+  let lo = 0, hi = 0;
+  inputHist.forEach((n, i) => { if (i < state.black) lo += n; if (i > state.white) hi += n; });
+  const pc = n => (n / total * 100).toFixed(1) + '%';
+  $('clip').textContent = t('clip', pc(lo), pc(hi));
+  const p = autoPoints();
+  $('auto').disabled = !p || p.black === state.black && p.white === state.white;
+}
+
+/* ───────── 変換 ───────── */
+/* 写真のうち使う範囲。切り抜く時だけ、比率に合わせて縦か横を詰める */
+function cropRect() {
+  const { width: w, height: h } = source, f = FRAMES[state.frame];
+  if (!f.w || state.fitting !== 'crop') return { x: 0, y: 0, w, h };
+  const cw = Math.min(w, h * f.w / f.h), ch = Math.min(h, w * f.h / f.w), t = state.pos / 100;
+  return { x: (w - cw) * t, y: (h - ch) * t, w: cw, h: ch };
+}
+function sampleGray(cols, rows, r, k = 4) {
+  // 1セルを k×k 点で拾って平均する。透明な部分は地の色とみなす
+  const cv = document.createElement('canvas');
+  cv.width = cols * k; cv.height = rows * k;
+  const ctx = cv.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = inkIsLight() ? '#000' : '#fff';
+  ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(source, r.x, r.y, r.w, r.h, 0, 0, cv.width, cv.height);
+  const d = ctx.getImageData(0, 0, cv.width, cv.height).data;
+  const out = new Float32Array(cols * rows);
+  for (let y = 0, i = 0; y < cv.height; y++)
+    for (let x = 0; x < cv.width; x++, i += 4)
+      out[Math.floor(y / k) * cols + Math.floor(x / k)] +=
+        (.2126 * d[i] + .7152 * d[i + 1] + .0722 * d[i + 2]) / (255 * k * k);
+  return out;
+}
+
+function convert() {
+  const cols = state.cols[state.set], shape = cellShape(state.set), area = cropRect();
+  const rows = Math.max(1, Math.round(cols * shape.aspect * area.h / area.w));
+  if (SETS[state.set].dots) return convertDots(cols, rows, area);
+  const gray = sampleGray(cols, rows, area);
+  const ramp = buildRamp(state.set, state.weight, state.levels);
+  const max = ramp[ramp.length - 1].d, curve = curveAt(state.curve), light = inkIsLight();
+
+  const lut = new Uint8Array(1024);   // 平均後の細かい差を、引き伸ばしても残す
+  for (let i = 0; i < 1024; i++) {
+    const v = curve(preTone(i / 1023));
+    const target = (light ? v : 1 - v) * max;
+    let best = 0;
+    for (let j = 1; j < ramp.length; j++)
+      if (Math.abs(ramp[j].d - target) < Math.abs(ramp[best].d - target)) best = j;
+    lut[i] = best;
+  }
+  const grid = new Uint8Array(cols * rows), hist = new Float32Array(64), lines = [];
+  for (let y = 0; y < rows; y++) {
+    let line = '';
+    for (let x = 0; x < cols; x++) {
+      const i = y * cols + x, g = clamp(gray[i], 0, 1);
+      hist[Math.min(63, Math.floor(preTone(g) * 64))]++;
+      grid[i] = lut[Math.round(g * 1023)];
+      line += ramp[grid[i]].ch;
+    }
+    lines.push(line);
+  }
+  result = { cols, rows, grid, ramp, hist, text: lines.join('\n'), colors: state.ink === 'photo' && colorMap(cols, rows, area) };
+}
+
+/* 点の有無だけで濃淡を出す。誤差を隣の点へ配る（Floyd–Steinberg、1行ごとに向きを変える） */
+function convertDots(cols, rows, area) {
+  const [dx, dy] = SETS[state.set].dots, W = cols * dx, H = rows * dy;
+  const gray = sampleGray(W, H, area, 2), curve = curveAt(state.curve), light = inkIsLight();
+  const hist = new Float32Array(64), ink = new Float32Array(W * H), bits = new Uint8Array(W * H);
+  const lut = Float32Array.from({ length: 1024 }, (_, i) => {
+    const v = curve(preTone(i / 1023));
+    return light ? v : 1 - v;
+  });
+  for (let i = 0; i < gray.length; i++) {
+    const g = clamp(gray[i], 0, 1);
+    hist[Math.min(63, Math.floor(preTone(g) * 64))]++;
+    ink[i] = lut[Math.round(g * 1023)];
+  }
+  for (let y = 0; y < H; y++) {
+    const dir = y % 2 ? -1 : 1;
+    for (let n = 0; n < W; n++) {
+      const x = dir > 0 ? n : W - 1 - n, i = y * W + x, on = ink[i] >= .5 ? 1 : 0, err = ink[i] - on;
+      bits[i] = on;
+      const ahead = x + dir >= 0 && x + dir < W, behind = x - dir >= 0 && x - dir < W;
+      if (ahead) ink[i + dir] += err * 7 / 16;
+      if (y + 1 < H) {
+        if (behind) ink[i + W - dir] += err * 3 / 16;
+        ink[i + W] += err * 5 / 16;
+        if (ahead) ink[i + W + dir] += err / 16;
+      }
+    }
+  }
+  const BRAILLE = [1, 8, 2, 16, 4, 32, 64, 128], lines = [];
+  for (let y = 0; y < rows; y++) {
+    let line = '';
+    for (let x = 0; x < cols; x++) {
+      let code = 0;
+      for (let j = 0; j < dy; j++) for (let i = 0; i < dx; i++)
+        if (bits[(y * dy + j) * W + x * dx + i]) code |= dy === 4 ? BRAILLE[j * 2 + i] : 1 << j;
+      line += dy === 4 ? String.fromCharCode(0x2800 + code) : ' ▀▄█'[code];
+    }
+    lines.push(line);
+  }
+  result = { cols, rows, bits, hist, text: lines.join('\n'), colors: state.ink === 'photo' && colorMap(cols, rows, area) };
+}
+function paintDots(cv, cellH) {
+  const { cols, rows, bits } = result, { dots: [dx, dy], round } = SETS[state.set];
+  const p = Math.max(1, Math.min(Math.round(cellH / dy), Math.floor(maxCellH() / dy))), W = cols * dx, H = rows * dy;
+  cv.width = W * p; cv.height = H * p;
+  const ctx = cv.getContext('2d');
+  const dot = document.createElement('canvas');
+  dot.width = dot.height = p;
+  const d = dot.getContext('2d');
+  d.fillStyle = inkColor();
+  if (round) { d.beginPath(); d.arc(p / 2, p / 2, p * .42, 0, 7); d.fill(); } else d.fillRect(0, 0, p, p);
+  for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i++) if (bits[i]) ctx.drawImage(dot, x * p, y * p);
+  colorize(ctx);
+}
+
+/* cellH（整数px）で描く。文字は1度だけ描いて並べる */
+function paint(cv, cellH) {
+  if (result.bits) return paintDots(cv, cellH);
+  const { cols, rows, grid, ramp } = result, set = state.set;
+  const h = Math.max(2, Math.round(cellH)), w = Math.max(1, Math.round(h * cellShape(set).aspect));
+  cv.width = cols * w; cv.height = rows * h;
+  const ctx = cv.getContext('2d');
+  const atlas = document.createElement('canvas');
+  atlas.width = w * ramp.length; atlas.height = h;
+  const a = atlas.getContext('2d');
+  a.fillStyle = inkColor();
+  ramp.forEach((g, i) => {
+    a.save(); a.beginPath(); a.rect(i * w, 0, w, h); a.clip();
+    drawGlyph(a, g.ch, i * w, 0, w, h, set, state.weight);
+    a.restore();
+  });
+  for (let y = 0, i = 0; y < rows; y++)
+    for (let x = 0; x < cols; x++, i++)
+      if (grid[i]) ctx.drawImage(atlas, grid[i] * w, 0, w, h, x * w, y * h, w, h);
+  colorize(ctx);
+}
+/* 端末の canvas 上限（iOS は約1600万画素）に収まるセルの高さ */
+const maxCellH = () => Math.floor(Math.sqrt(16e6 / (result.cols * result.rows * cellShape(state.set).aspect)));
+
+/* 決まった寸法 W×H に収めて描く。文字は over 倍で描いてから縮め、つぶれを防ぐ */
+function paintFrame(cv, W, H, over) {
+  const aw = result.cols * cellShape(state.set).aspect, ah = result.rows;
+  let w = W, h = H;     // 切り抜きは全面（行数の端数は1行未満なので伸縮で吸収）
+  if (state.fitting === 'pad') { const k = Math.min(W / aw, H / ah); w = aw * k; h = ah * k; }
+  const art = document.createElement('canvas');
+  paint(art, Math.min(Math.max(8, Math.ceil(h / ah * over)), maxCellH()));
+  cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = paperColor();
+  ctx.fillRect(0, 0, W, H);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(art, (W - w) / 2, (H - h) / 2, w, h);
+}
+
+function show() {
+  const stage = $('stage'), cv = $('art'), dpr = window.devicePixelRatio || 1;
+  const pad = parseFloat(getComputedStyle(stage).paddingLeft) * 2;
+  const W = stage.clientWidth - pad, H = stage.clientHeight - pad;
+  if (W <= 0 || H <= 0) return;
+  if (state.view === 'source') {
+    const k = Math.min(W / source.width, H / source.height);
+    cv.width = source.width; cv.height = source.height;
+    const ctx = cv.getContext('2d'), r = cropRect();
+    ctx.drawImage(source, 0, 0);
+    // 切り抜かれる部分を暗くする
+    ctx.fillStyle = 'rgba(10, 11, 14, .75)';
+    ctx.beginPath(); ctx.rect(0, 0, cv.width, cv.height); ctx.rect(r.x, r.y, r.w, r.h); ctx.fill('evenodd');
+    cv.style.width = source.width * k + 'px';
+    cv.style.height = source.height * k + 'px';
+    return;
+  }
+  const aspect = cellShape(state.set).aspect;
+  const fit = Math.min(W / (result.cols * aspect), H / result.rows);
+  if (state.view === 'zoom') {
+    const ch = Math.max(16, fit * 2), px = Math.min(ch * dpr, maxCellH());
+    paint(cv, px);
+    const k = ch * result.rows / cv.height;
+    cv.style.width = cv.width * k + 'px';
+    cv.style.height = cv.height * k + 'px';
+  } else if (FRAMES[state.frame].w) {
+    const f = FRAMES[state.frame], k = Math.min(W / f.w, H / f.h);
+    paintFrame(cv, Math.round(f.w * k * dpr), Math.round(f.h * k * dpr), 1);
+    cv.style.width = f.w * k + 'px';
+    cv.style.height = f.h * k + 'px';
+  } else {
+    // 少し大きめの整数セルで描いてから縮め、画面にぴったり収める
+    paint(cv, Math.min(Math.max(8, Math.ceil(fit * dpr)), maxCellH()));
+    const k = Math.min(W / cv.width, H / cv.height);
+    cv.style.width = cv.width * k + 'px';
+    cv.style.height = cv.height * k + 'px';
+  }
+}
+
+let queued = false;
+function update() {
+  if (queued) return;
+  queued = true;
+  requestAnimationFrame(() => {
+    queued = false;
+    convert(); show(); drawInput(); drawCurve();
+    const spec = SETS[state.set];
+    $('dims').textContent = t('dims', result.cols, result.rows);
+    $('ramp').hidden = !!spec.dots;
+    if (spec.dots) {
+      $('rampInfo').textContent = '';
+      $('rampNote').textContent = t(state.set + 'Note');
+    } else {
+      $('ramp').textContent = result.ramp.map(g => g.ch).join('').trim();
+      $('ramp').className = spec.wide ? '' : 'ascii';
+      $('ramp').style.fontWeight = state.weight;
+      $('rampInfo').textContent = t('steps', result.ramp.length);
+      $('rampNote').textContent = t('rampNote');
+    }
+  });
+}
+
+/* ───────── フェーダー ───────── */
+const FADERS = {
+  black: { min: 0, max: 255, init: () => 0, set: v => state.black = Math.min(v, state.white - MIN_GAP) },
+  white: { min: 0, max: 255, init: () => 255, set: v => state.white = Math.max(v, state.black + MIN_GAP) },
+  cols: { min: 20, max: 240, init: () => DEFAULT_COLS[state.set],
+    get: () => state.cols[state.set], set: v => state.cols[state.set] = v },
+  pos: { min: 0, max: 100, init: () => 50 },
+  bright: { min: -100, max: 100, init: () => 0 },
+  contrast: { min: -100, max: 100, init: () => 0 },
+  levels: { min: 2, max: 32, init: () => 24 },
+};
+const syncFaders = [], relabel = [];
+for (const [key, f] of Object.entries(FADERS)) {
+  const get = f.get || (() => state[key]), put = f.set || (v => state[key] = v);
+  const row = document.querySelector(`[data-fader="${key}"]`);
+  row.className = 'row';
+  row.innerHTML = `<span class="name"></span>
+    <div class="fader" role="slider" tabindex="0" aria-valuemin="${f.min}" aria-valuemax="${f.max}">
+      <i class="level"></i><i class="init"></i><input type="text" inputmode="${f.min < 0 ? 'text' : 'numeric'}" tabindex="-1"></div>
+    <button class="reset" type="button"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 5.5h6a3 3 0 0 1 0 6H5M5 3 2.5 5.5 5 8"/></svg></button>`;
+  const bar = row.querySelector('.fader'), num = row.querySelector('input');
+  const pct = v => (v - f.min) / (f.max - f.min) * 100;
+  const sync = () => {
+    const v = get();
+    row.querySelector('.level').style.width = pct(v) + '%';
+    row.querySelector('.init').style.left = pct(f.init()) + '%';
+    if (document.activeElement !== num) num.value = v;
+    bar.setAttribute('aria-valuenow', v);
+    row.classList.toggle('changed', v !== f.init());
+  };
+  const change = v => { put(clamp(Math.round(v), f.min, f.max)); sync(); update(); };
+  syncFaders.push(sync);
+  relabel.push(() => {
+    const name = t(key);
+    row.querySelector('.name').textContent = name;
+    bar.setAttribute('aria-label', name);
+    num.setAttribute('aria-label', t('valueOf', name));
+    const b = row.querySelector('.reset');
+    b.title = t('reset'); b.setAttribute('aria-label', t('resetOf', name));
+  });
+
+  let drag = null;
+  bar.addEventListener('pointerdown', e => {
+    if (e.button || document.activeElement === num && e.target === num) return;
+    e.preventDefault();
+    if (document.activeElement === num) num.blur();
+    drag = { x: e.clientX, moved: false, onNum: e.target === num };
+    bar.setPointerCapture(e.pointerId);
+    bar.focus({ focusVisible: false });
+  });
+  const follow = e => {
+    const r = bar.getBoundingClientRect();
+    change(f.min + clamp((e.clientX - r.left) / r.width, 0, 1) * (f.max - f.min));
+  };
+  bar.addEventListener('pointermove', e => {
+    if (!drag) return;
+    if (Math.abs(e.clientX - drag.x) > 2) drag.moved = true;
+    if (drag.moved) follow(e);
+  });
+  bar.addEventListener('pointerup', e => {
+    if (!drag) return;
+    const d = drag; drag = null;
+    if (d.moved) return;
+    if (d.onNum) { num.focus(); num.select(); } else follow(e);
+  });
+  bar.addEventListener('pointercancel', () => drag = null);
+  bar.addEventListener('keydown', e => {
+    if (e.target === num) return;
+    const step = e.shiftKey ? 10 : 1;
+    const to = { ArrowRight: get() + step, ArrowUp: get() + step, ArrowLeft: get() - step, ArrowDown: get() - step,
+      PageUp: get() + 10, PageDown: get() - 10, Home: f.min, End: f.max }[e.key];
+    if (to !== undefined) { e.preventDefault(); change(to); }
+    else if (e.key === 'Enter') { e.preventDefault(); num.focus(); num.select(); }
+  });
+  let cancelled = false;
+  num.addEventListener('keydown', e => {
+    if (e.isComposing) return;
+    if (e.key === 'Enter' || e.key === 'Escape') { cancelled = e.key === 'Escape'; bar.focus(); }
+  });
+  num.addEventListener('blur', () => {
+    const t = num.value.normalize('NFKC').replace(/[−ー]/g, '-').trim(), v = Number(t);
+    if (!cancelled && t !== '' && Number.isFinite(v)) change(v);
+    cancelled = false;
+    num.value = get();
+  });
+  row.querySelector('.reset').addEventListener('click', () => { change(f.init()); bar.focus({ focusVisible: false }); });
+}
+
+/* ───────── トーンカーブ ─────────
+   空いた所を押すと点が増え、そのまま動かせる。ダブルクリックか Delete で消える */
+const CW = 324, CH = 216, POINT_GAP = .02;
+const svg = $('curve');
+svg.innerHTML = '<path class="hist"/>' +
+  [1, 2, 3].map(i => `<path class="grid" d="M${CW * i / 4} 0V${CH}M0 ${CH * i / 4}H${CW}"/>`).join('') +
+  `<path class="base" d="M0 ${CH}L${CW} 0"/><path class="path"/><g id="points"></g>`;
+const pointEls = () => [...$('points').children];
+function drawCurve() {
+  const f = curveAt(state.curve);
+  let d = '';
+  for (let i = 0; i <= 162; i++) d += `${i ? 'L' : 'M'}${i * 2} ${(CH * (1 - f(i / 162))).toFixed(1)}`;
+  svg.querySelector('.path').setAttribute('d', d);
+  // 端に集中した山で全体がつぶれないよう平方根で描く
+  const top = Math.sqrt(Math.max(...result.hist)), bw = CW / 64;
+  svg.querySelector('.hist').setAttribute('d', [...result.hist].map((n, i) =>
+    `M${(i * bw).toFixed(1)} ${CH}v${(-Math.sqrt(n) / top * CH * .9).toFixed(1)}h${bw.toFixed(2)}V${CH}z`).join(''));
+  drawPoints();
+}
+function drawPoints() {
+  const g = $('points');
+  while (g.children.length > state.curve.length) g.lastChild.remove();
+  while (g.children.length < state.curve.length) {
+    const el = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    el.setAttribute('class', 'pt'); el.setAttribute('tabindex', 0);
+    el.setAttribute('role', 'slider');
+    el.setAttribute('aria-valuemin', 0); el.setAttribute('aria-valuemax', 100);
+    el.innerHTML = '<circle class="hit" r="14"/><circle class="dot" r="5"/>';
+    g.append(el);
+  }
+  state.curve.forEach((p, i) => {
+    const el = g.children[i], x = Math.round(p.x * 100), y = Math.round(p.y * 100);
+    el.setAttribute('transform', `translate(${CW * p.x} ${CH * (1 - p.y)})`);
+    el.setAttribute('aria-label', t('point', i + 1));
+    el.setAttribute('aria-valuenow', y);
+    el.setAttribute('aria-valuetext', t('pointValue', x, y));
+    el.classList.toggle('drag', !!grab && grab.i === i);
+  });
+  $('curveReset').disabled = !state.curve.length;
+}
+let grab = null, lastTap = null;
+const curvePos = e => {
+  const r = svg.getBoundingClientRect();
+  return { x: (e.clientX - r.left) / r.width, y: 1 - (e.clientY - r.top) / r.height };
+};
+/* 隣の点を追い越さない範囲で動かす */
+function movePoint(i, x, y) {
+  const c = state.curve;
+  c[i] = {
+    x: clamp(x, i ? c[i - 1].x + POINT_GAP : 0, i < c.length - 1 ? c[i + 1].x - POINT_GAP : 1),
+    y: clamp(y, 0, 1),
+  };
+  drawPoints(); update();
+}
+/* 追加した点の番号を返す。隣と近すぎて入らない時は -1 */
+function addPoint(x, y) {
+  x = clamp(x, 0, 1);
+  if (x < .015) x = 0;
+  if (x > .985) x = 1;
+  if (state.curve.some(p => Math.abs(p.x - x) < POINT_GAP)) return -1;
+  const p = { x, y: clamp(y, 0, 1) };
+  state.curve = [...state.curve, p].sort((a, b) => a.x - b.x);
+  drawPoints(); update();
+  return state.curve.indexOf(p);
+}
+function removePoint(i) {
+  state.curve.splice(i, 1);
+  drawPoints(); update();
+  (pointEls()[Math.min(i, state.curve.length - 1)] || svg).focus({ focusVisible: false });
+}
+svg.addEventListener('pointerdown', e => {
+  if (e.button || grab) return;
+  e.preventDefault();
+  const at = curvePos(e);
+  let i = pointEls().indexOf(e.target.closest('.pt')), added = false;
+  if (i < 0) { i = addPoint(at.x, at.y); added = true; }
+  if (i < 0) return;
+  const p = state.curve[i];
+  grab = { i, added, moved: false, sx: e.clientX, sy: e.clientY, dx: p.x - at.x, dy: p.y - at.y };
+  svg.setPointerCapture(e.pointerId);
+  pointEls()[i].focus({ focusVisible: false });
+  drawPoints();
+});
+svg.addEventListener('pointermove', e => {
+  if (!grab) return;
+  if (Math.hypot(e.clientX - grab.sx, e.clientY - grab.sy) > 3) grab.moved = true;
+  if (!grab.moved) return;
+  const at = curvePos(e);
+  movePoint(grab.i, at.x + grab.dx, at.y + grab.dy);
+});
+svg.addEventListener('pointerup', e => {
+  if (!grab) return;
+  const g = grab; grab = null;
+  // 打った時の1回は数えず、点への2連打だけを削除とみなす（タッチでも同じに働く）
+  if (!g.moved && !g.added) {
+    if (lastTap && lastTap.i === g.i && e.timeStamp - lastTap.time < 400) { lastTap = null; return removePoint(g.i); }
+    lastTap = { i: g.i, time: e.timeStamp };
+  } else lastTap = null;
+  drawPoints();
+});
+svg.addEventListener('pointercancel', () => { grab = null; drawPoints(); });
+svg.addEventListener('keydown', e => {
+  const i = pointEls().indexOf(e.target.closest('.pt'));
+  if (i < 0) {
+    if (e.key !== 'Enter') return;
+    // キーボードでは、いちばん空いている所のカーブ上に点を足す
+    e.preventDefault();
+    const xs = [0, ...state.curve.map(p => p.x), 1];
+    let k = 0;
+    for (let j = 1; j < xs.length - 1; j++) if (xs[j + 1] - xs[j] > xs[k + 1] - xs[k]) k = j;
+    const x = (xs[k] + xs[k + 1]) / 2, n = addPoint(x, curveAt(state.curve)(x));
+    if (n >= 0) pointEls()[n].focus();
+    return;
+  }
+  if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); return removePoint(i); }
+  const step = e.shiftKey ? .1 : .01, d = { ArrowUp: [0, 1], ArrowDown: [0, -1], ArrowRight: [1, 0], ArrowLeft: [-1, 0] }[e.key];
+  if (d) { e.preventDefault(); const p = state.curve[i]; movePoint(i, p.x + d[0] * step, p.y + d[1] * step); }
+});
+$('auto').addEventListener('click', () => {
+  Object.assign(state, autoPoints());
+  syncFaders.forEach(s => s()); update();
+});
+$('curveReset').addEventListener('click', () => { state.curve = []; drawPoints(); update(); });
+
+/* ───────── 選択肢 ───────── */
+for (const id of ['paperColor', 'inkColor']) {
+  $(id).value = state[id];
+  $(id).addEventListener('input', e => { state[id] = e.target.value; update(); });
+}
+function syncSet() {
+  const dots = !!SETS[state.set].dots;
+  $('customRow').hidden = state.set !== 'custom';
+  $('weightRow').hidden = dots;
+  document.querySelector('[data-fader="levels"]').hidden = dots;
+  syncFaders.forEach(s => s());
+}
+$('set').addEventListener('change', e => { state.set = e.target.value; syncSet(); update(); });
+$('custom').value = state.custom;
+$('custom').addEventListener('input', e => { state.custom = e.target.value; setCustom(state.custom); update(); });
+function syncFrame() {
+  const framed = !!FRAMES[state.frame].w;
+  $('fitRow').hidden = !framed;
+  document.querySelector('[data-fader="pos"]').hidden = !framed || state.fitting !== 'crop';
+}
+$('frame').addEventListener('change', e => { state.frame = e.target.value; syncFrame(); update(); });
+syncFrame();
+for (const key of ['paper', 'ink', 'weight', 'view', 'fitting'])
+  document.querySelectorAll(`input[name="${key}"]`).forEach(r => {
+    r.checked = r.value === state[key];
+    r.addEventListener('change', () => {
+      state[key] = r.value;
+      if (key === 'view') return show();
+      if (key === 'fitting') syncFrame();
+      if (key === 'paper' || key === 'ink') $(key + 'Color').hidden = r.value !== 'custom';
+      syncFaders.forEach(s => s());
+      update();
+    });
+  });
+
+/* ───────── 全画面 ─────────
+   全画面 API が使えない端末（iPhone など）では、ページの中で画面いっぱいに広げる */
+const main = $('main');
+let awakeTimer, fullTurn = 0;
+function wake() {
+  if (!main.classList.contains('full')) return;
+  main.classList.add('awake');
+  clearTimeout(awakeTimer);
+  awakeTimer = setTimeout(() => main.classList.remove('awake'), 2500);
+}
+function setFull(on) {
+  main.classList.toggle('full', on);
+  // 作品の外側も地の色で埋める。元画像を見ている時は黒
+  $('stage').style.background = on ? (state.view === 'source' ? '#000' : paperColor()) : '';
+  if (on) { $('stage').focus({ focusVisible: false }); wake(); }
+  else { main.classList.remove('awake'); $('full').focus({ focusVisible: false }); }
+  show();
+}
+async function enterFull() {
+  const turn = ++fullTurn;
+  setFull(true);
+  // 作業画面がもう全画面なら、その中で広げる。終わると作業画面の全画面に戻る
+  if (document.fullscreenElement) return;
+  try {
+    await main.requestFullscreen();
+    // 切り替わる前に終わる操作をしていたら、ここで戻す
+    if (turn !== fullTurn && document.fullscreenElement === main) document.exitFullscreen();
+  } catch { /* ページ内の全画面のまま使う */ }
+}
+function exitFull() {
+  fullTurn++;
+  if (document.fullscreenElement === main) document.exitFullscreen();
+  setFull(false);
+}
+$('full').addEventListener('click', enterFull);
+$('exitFull').addEventListener('click', exitFull);
+document.addEventListener('fullscreenchange', () => {
+  if (!document.fullscreenElement && main.classList.contains('full')) { fullTurn++; setFull(false); }
+  labelAppFull();
+});
+/* 作業画面ごとの全画面。使えない端末ではボタンを出さない */
+const page = document.documentElement;
+function labelAppFull() { $('appFull').textContent = t(document.fullscreenElement === page ? 'appFullExit' : 'appFull'); }
+$('appFull').hidden = !document.fullscreenEnabled;
+$('appFull').addEventListener('click', async () => {
+  try { await (document.fullscreenElement ? document.exitFullscreen() : page.requestFullscreen()); }
+  catch { say(t('appFullFailed'), true); }
+});
+main.addEventListener('pointermove', wake);
+main.addEventListener('pointerdown', wake);
+addEventListener('keydown', e => {
+  const full = main.classList.contains('full');
+  if (e.key === 'Escape' && full) return exitFull();
+  if (e.key.toLowerCase() !== 'f' || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+  if (e.target.closest('input[type="text"], select')) return;
+  e.preventDefault();
+  full ? exitFull() : enterFull();
+});
+
+/* ───────── 画像の読み込み ───────── */
+let msgTimer;
+function idleMessage() {
+  $('msg').className = '';
+  $('msg').textContent = isSample ? t(touch ? 'sampleTouch' : 'sample') : sourceName || t('pasted');
+}
+function say(text, error) {
+  clearTimeout(msgTimer);
+  $('msg').textContent = text;
+  $('msg').className = error ? 'error' : '';
+  msgTimer = setTimeout(idleMessage, error ? 8000 : 3600);
+}
+
+let loadId = 0;
+async function load(file) {
+  if (!file) return;
+  const id = ++loadId, url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    if (id !== loadId) return;
+    const iw = img.naturalWidth || 1200, ih = img.naturalHeight || 1200;
+    const k = Math.min(1, 2000 / Math.max(iw, ih));
+    const cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.round(iw * k)); cv.height = Math.max(1, Math.round(ih * k));
+    const ctx = cv.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, cv.width, cv.height);
+    source = cv; sourceName = file.name || ''; isSample = false;
+    // 黒点・白点は写真ごとに決まるので、開くたびに合わせ直す
+    measureInput();
+    Object.assign(state, autoPoints() || { black: 0, white: 255 });
+    syncFaders.forEach(s => s());
+    clearTimeout(msgTimer);
+    idleMessage(); update();
+  } catch {
+    if (id === loadId) say(t('badImage'), true);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+$('open').addEventListener('click', () => $('file').click());
+$('file').addEventListener('change', e => { load(e.target.files[0]); e.target.value = ''; });
+addEventListener('paste', e => {
+  const f = [...e.clipboardData.files].find(f => f.type.startsWith('image/'));
+  if (f) { e.preventDefault(); load(f); }
+});
+let depth = 0;
+const hasFiles = e => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+addEventListener('dragenter', e => { if (hasFiles(e)) { depth++; $('main').classList.add('drop'); } });
+addEventListener('dragleave', e => { if (hasFiles(e) && --depth <= 0) { depth = 0; $('main').classList.remove('drop'); } });
+addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
+addEventListener('drop', e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); depth = 0; $('main').classList.remove('drop');
+  load(e.dataTransfer.files[0]);
+});
+
+/* ───────── 書き出し ───────── */
+$('copy').addEventListener('click', async () => {
+  convert();
+  let ok = true;
+  try { await navigator.clipboard.writeText(result.text); }
+  catch {
+    const t = document.createElement('textarea');
+    t.value = result.text; t.style.cssText = 'position:fixed;opacity:0';
+    document.body.append(t); t.select();
+    ok = document.execCommand('copy'); t.remove();
+  }
+  if (ok) say(t('copied', result.cols, result.rows));
+  else say(t('copyFailed'), true);
+});
+function save(blob, ext) {
+  const link = document.createElement('a'), url = URL.createObjectURL(blob);
+  link.href = url;
+  link.download = `${isSample ? 'sample' : sourceName.replace(/\.[^.]+$/, '') || 'pasted'}-${state.set}${ext}`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+$('txt').addEventListener('click', () => {
+  convert();
+  save(new Blob([result.text + '\n'], { type: 'text/plain;charset=utf-8' }), '.txt');
+  say(t('savedTxt', result.cols, result.rows));
+});
+$('png').addEventListener('click', () => {
+  convert();
+  const cv = document.createElement('canvas'), f = FRAMES[state.frame];
+  if (f.w) paintFrame(cv, f.w, f.h, 2);
+  else {
+    // 長辺をおよそ3000pxにする。文字がつぶれないよう1字の高さは12px以上
+    const a = cellShape(state.set).aspect;
+    paint(cv, Math.min(Math.max(12, 3000 / Math.max(result.cols * a, result.rows)), maxCellH()));
+  }
+  const suffix = f.w ? `-${f.w}x${f.h}.png` : '.png';
+  // toBlob は手が空くまで後回しにされ、数秒待たされることがあるので使わない
+  const data = cv.toDataURL('image/png').split(',')[1];
+  if (!data) return say(t('pngFailed'), true);
+  save(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], { type: 'image/png' }), suffix);
+  say(t('savedPng', cv.width, cv.height));
+});
+
+/* ───────── 最初の見本：球とステップウェッジ ───────── */
+function makeSample() {
+  const cv = document.createElement('canvas'), W = 1200, H = 900;
+  cv.width = W; cv.height = H;
+  const c = cv.getContext('2d');
+  let g = c.createLinearGradient(0, 0, W, 0);
+  g.addColorStop(0, '#080808'); g.addColorStop(1, '#5a5a5a');
+  c.fillStyle = g; c.fillRect(0, 0, W, H);
+  g = c.createRadialGradient(490, 230, 10, 600, 370, 330);
+  g.addColorStop(0, '#fff'); g.addColorStop(.25, '#d8d8d8'); g.addColorStop(.65, '#707070'); g.addColorStop(1, '#0c0c0c');
+  c.fillStyle = g; c.beginPath(); c.arc(600, 370, 300, 0, 7); c.fill();
+  for (let i = 0; i < 12; i++) {
+    const v = Math.round(255 * i / 11);
+    c.fillStyle = `rgb(${v},${v},${v})`;
+    c.fillRect(i * W / 12, 750, W / 12 + 1, 150);
+  }
+  return cv;
+}
+
+/* ───────── 言語の切り替え ───────── */
+function applyLang() {
+  document.documentElement.lang = lang;
+  document.title = t('title');
+  document.querySelectorAll('[data-t]').forEach(el => el.textContent = t(el.dataset.t));
+  document.querySelectorAll('[data-h]').forEach(el => el.innerHTML = t(el.dataset.h));   // 辞書の固定文字列だけ
+  document.querySelectorAll('[data-a]').forEach(el => el.setAttribute('aria-label', t(el.dataset.a)));
+  $('lang').innerHTML = t('switchTo'); $('lang').setAttribute('aria-label', t('switchLabel'));
+  $('lang').lang = lang === 'ja' ? 'en' : 'ja';
+  $('main').dataset.drop = t('drop');
+  $('full').title = t('full'); labelAppFull();
+  $('curveHelp').textContent = t(touch ? 'curveHelpTouch' : 'curveHelp');
+  const fill = (id, names, value) => {
+    $(id).innerHTML = Object.entries(names).map(([k, n]) => `<option value="${k}">${n}</option>`).join('');
+    $(id).value = value;
+  };
+  fill('set', t('sets'), state.set);
+  fill('frame', t('frames'), state.frame);
+  relabel.forEach(f => f());
+  clearTimeout(msgTimer); idleMessage(); update();
+}
+$('lang').addEventListener('click', () => {
+  lang = lang === 'ja' ? 'en' : 'ja';
+  try { localStorage.setItem('mono-glyph-lang', lang); } catch { /* 保存できなくても切り替えは効く */ }
+  applyLang();
+});
+
+source = makeSample();
+measureInput();
+setCustom(state.custom);
+syncSet();
+applyLang();
+new ResizeObserver(() => { if (result) show(); }).observe($('stage'));
+</script>
+</body>
+</html>
